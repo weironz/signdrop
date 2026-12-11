@@ -16,6 +16,8 @@
 | **文件弹窗与系统路径** | **`rfd` + `directories`** | GPUI 内置平台文件接口 | 调用操作系统原生打开/保存文件对话框，规范读写用户本地 `AppData` 配置目录。 |
 | **序列化与错误处理** | **`serde` + `serde_json` + `thiserror` + `anyhow`** | — | Rust 生态标准配置与错误链路方案。 |
 | **时间与唯一标识** | **`time` (或 `chrono`) + `uuid`** | — | 自动生成当天本地日期字符串（如 `2026-12-11`）及签名库条目 ID。 |
+| **本地持久化存储** | **原子写 `serde_json` + 原生 `.png` 文件** | `directories`（标准路径）+ 便携模式目录 | 零数据库依赖、增量体积 `0 KB`、人类可读好备份，Web 端可 1:1 映射 `localStorage` + `IndexedDB`。 |
+| **本地构建任务编排** | **[`just`](https://github.com/casey/just) (`justfile`)** | GitHub Actions（云端 CI/Release） | 跨平台统一管理 `run` / `test` / `lint` / `check-wasm` / `package`，语法极简无脚本泥潭。 |
 | **桌面安装包打包** | **`cargo-packager`**（或 WiX / NSIS） | `winres` / `embed-resource`（嵌入图标与 Manifest） | 生成标准 Windows `.exe`/`.msi` 安装程序、macOS `.dmg` 与 Linux `.deb`/`.AppImage`。 |
 
 ---
@@ -101,3 +103,19 @@ strip = true          # 自动剥离调试符号
 - **未来启动 Web 端时的二选一**：
   - **路线 A（纯 GPUI-WASM）**：若仅面向桌面现代浏览器且 `gpui_web` 届时成熟，直接复用 `signdrop-desktop` 视图代码并补齐 `signdrop-platform` 的 `web-sys` 适配器；
   - **路线 B（WASM Core + 轻量 DOM 外壳，更稳妥）**：将 `signdrop-core` + `signdrop-ocr` 编译为独立 WASM 包，外层搭配轻量级原生 HTML/TS 或纯 Rust DOM 框架（如 Leptos / Dioxus），兼顾秒开体验、手机浏览器触控与原生中文输入框。
+
+---
+
+### ADR-06：数据持久化为什么选择「原子文件存储（JSON + PNG）」而非 SQLite / RustFS / 嵌入式 KV？
+
+#### 候选方案对比
+| 方案 | 二进制体积增量 | 纯 Rust & WASM 友好度 | 架构匹配度评估 |
+| :--- | :--- | :---: | :--- |
+| **原子写 JSON + 独立 PNG 文件（选定）** | **`0 KB`**（复用已有 `serde_json` + `image`） | ★★★★★ | **完美契合**。总元数据 `< 30 KB` + 几张透明签名 PNG，启动毫秒级全载入内存；`tmp + sync_all + rename` 即可保证原子防损坏；用户可直接打开文件夹备份签名图。 |
+| **SQLite（`rusqlite` bundled / `sqlx`）** | `+1.0 ~ 1.8 MB`（需编译近十万行 `sqlite3.c`） | ★★☆☆☆（含 C 依赖，WASM 适配重） | **过重（杀鸡用牛刀）**。应用无多表关联查询与高并发写事务需求，把签名 PNG 塞入 BLOB 反而降低可移植性与透明度。 |
+| **纯 Rust 嵌入式 KV（`redb` / `sled`）** | `+300 ~ 800 KB` | ★★★☆☆（依赖文件系统页/mmap，Web 端难直通） | **不必要**。B+Tree 单文件黑盒格式对 `< 50` 条配置记录无性能收益，且增加损坏排障与跨端映射成本。 |
+| **RustFS（分布式 S3 对象存储）** | 极重（服务端集群级架构） | ★☆☆☆☆ | **场景不匹配**。RustFS 是对标 MinIO 的服务端分布式对象存储系统，完全不适用于单机轻量桌面客户端。 |
+
+#### 决策结论
+保持极致轻量，**不引入任何数据库引擎**。采用「系统 `AppData`（或同级便携目录）+ 原子写 JSON + 独立 `.png` 签名文件」，并通过 `StorageProvider` Trait 隔离读写接口，桌面与未来 Web 端（`localStorage` + `IndexedDB`）均可零包袱落地；同时坚持**单据底图不落盘**的隐私最小化原则。
+

@@ -22,7 +22,7 @@ flowchart LR
 **目标**：跑通 Cargo Workspace 编译链路，确认 GPUI + `gpui-kit` 在 Windows 本机的窗口渲染、中文字体、中文 IME 输入与系统剪贴板读写全部正常。
 
 - **具体任务**：
-  - [ ] 初始化根 `Cargo.toml` Workspace，创建 `signdrop-core`、`signdrop-ocr`、`signdrop-platform`、`signdrop-desktop` 四个子 Crate。
+  - [ ] 初始化根 `Cargo.toml` Workspace，创建 `signdrop-core`、`signdrop-ocr`、`signdrop-platform`、`signdrop-desktop` 四个子 Crate，跑通 `just check` / `just run` 构建链路。
   - [ ] 在 `signdrop-desktop` 接入 `gpui` 与 `gpui-kit`，跑通带顶部工具栏、中央画布占位区和右侧控制栏的最小主窗口。
   - [ ] 在 `signdrop-platform` 接入 `arboard` 与 `rfd`，验证从微信/系统截图工具复制图片后在窗口内通过 `Ctrl+V` 读取位图并显示，以及写回位图到系统剪贴板。
   - [ ] 验证中文备注输入框在 Windows 中文输入法下的候选窗与文字上屏稳定性。
@@ -93,7 +93,7 @@ flowchart LR
     - 一键命名并保存至本地签名库。
   - [ ] 支持多签名/印章列表切换、设为主默认签名、删除签名。
   - [ ] 实现 **L3 本地模板记忆**：用户对某类单据手动调整位置/缩放/日期偏移并成功导出后，自动记录表头关键词指纹与相对坐标，下次遇到同类单据优先按个人习惯精准复现。
-  - [ ] 实现 `config.json` 本地配置持久化（包括「我的姓名」可选配置，用于多人花名册自动行定位）。
+  - [ ] 实现基于 `Write-Temp-Then-Rename` 原子落盘的轻量本地持久化（`config.json` + 原生 `.png` 签名目录 + `learned_templates.json`，无数据库依赖，同时支持 `AppData` 标准模式与同级目录绿色便携模式）。
 - **交付验收标准（DoD）**：
   - 全新环境下从「导入一张白纸签名照片」到「粘贴单据完成智能签字并发出」全程在应用内闭环完成；关闭重开后所有签名库与版式记忆完整保留。
 

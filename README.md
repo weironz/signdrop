@@ -37,6 +37,7 @@
 ```text
 signdrop/
 ├── Cargo.toml                  # Cargo Workspace 根配置
+├── justfile                    # 本地开发、测试、WASM 检查与打包命令编排
 ├── docs/                       # 架构方案、技术选型与开发计划文档
 │   ├── 01-architecture.md
 │   ├── 02-tech-stack.md
@@ -45,8 +46,24 @@ signdrop/
 └── crates/
     ├── signdrop-core/          # 纯 Rust 核心层（抠图、几何解析、定位决策、合成导出，兼容 WASM）
     ├── signdrop-ocr/           # 跨平台离线 OCR 引擎实现（实现 core::OcrEngine Trait）
-    ├── signdrop-platform/      # 平台能力抽象（剪贴板位图读写、文件对话框、本地配置与签名库存储）
+    ├── signdrop-platform/      # 平台能力抽象（剪贴板位图读写、文件对话框、原子文件持久化）
     └── signdrop-desktop/       # GPUI + gpui-kit 桌面客户端与安装包构建配置
+```
+
+---
+
+## 本地构建与开发命令（`just`）
+
+项目使用 [`just`](https://github.com/casey/just) 统一管理本地构建流水线（详见 [`justfile`](./justfile)）：
+
+```powershell
+just                # 查看所有可用命令清单
+just run            # 启动 GPUI 桌面端 (Debug)
+just run-release    # 启动 GPUI 桌面端 (Release 高性能模式)
+just test           # 运行全量单元测试
+just check-wasm     # 验证 signdrop-core 的 WebAssembly 跨端兼容性
+just ci             # 一键执行本地格式、Clippy、单测与 WASM 门禁
+just package        # 构建可安装桌面分发包
 ```
 
 ---
