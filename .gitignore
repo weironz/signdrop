@@ -1,0 +1,36 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Local private reference samples & real signatures (NEVER commit!)
+/参考/
+/samples.local/
+*.local.png
+*.local.jpg
+*.local.json
+
+# Packaging / distribution artifacts
+/dist/
+/out/
+*.msi
+*.exe
+*.dmg
+*.AppImage
+*.deb
+
+# Wasm build outputs
+/pkg/
+/wasm-dist/
+
+# IDE & OS metadata
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Environment files
+.env
+.env.*
