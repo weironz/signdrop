@@ -2,6 +2,8 @@
 
 mod app;
 mod image_util;
+mod merge_ui;
+mod merger;
 mod stage;
 mod wizard;
 
@@ -10,7 +12,7 @@ use std::io::Write;
 
 use app::{SignDropApp, bind_shortcuts};
 use gpui_kit::*;
-use signdrop_platform::LocalStorage;
+use signdrop_platform::{LocalStorage, terminate_other_instances};
 
 fn install_crash_logger() {
     let default_hook = std::panic::take_hook();
@@ -32,6 +34,7 @@ fn install_crash_logger() {
 
 fn main() {
     install_crash_logger();
+    terminate_other_instances();
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

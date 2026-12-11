@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/weironz/signdrop"
@@ -24,6 +24,9 @@ time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 directories = "6.0"
 arboard = "3.7"
 rfd = "0.18"
+sha2 = "0.10"
+lopdf = { version = "0.48", default-features = false }
+hayro = "0.10"
 gpui-kit = "0.13.0"
 rusto-rs = "0.4.1"
 

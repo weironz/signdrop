@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=../../assets/icon.ico");
     #[cfg(target_os = "windows")]
     {
         // Note: `gpui-pre` already embeds the Windows DPI-aware / asInvoker manifest via `gpui.lib`,

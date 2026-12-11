@@ -163,6 +163,7 @@ pub enum LayerTarget {
 pub enum DragMode {
     Move,
     Resize,
+    Rotate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +315,25 @@ impl DocumentState {
         (self.bg_width.max(1) as f32 * (self.date_size_pct / 100.0)).max(12.0)
     }
 
+    /// Axis-aligned bounding box of the rotated signature in document pixel coordinates.
+    pub fn sig_rotated_box(&self) -> BoxRect {
+        let sbox = self.sig_box();
+        let rad = self.sig_rotate_deg.to_radians();
+        let c = rad.cos().abs();
+        let s = rad.sin().abs();
+        let rw = (sbox.w * c + sbox.h * s).max(1.0);
+        let rh = (sbox.w * s + sbox.h * c).max(1.0);
+        let (cx, cy) = sbox.center();
+        BoxRect::new(cx - rw * 0.5, cy - rh * 0.5, rw, rh)
+    }
+
+    /// Document pixel coordinates of the top-center circular rotation handle (`26px` screen offset above box).
+    pub fn sig_rotate_handle_pos(&self, scale_factor: f32) -> (f32, f32) {
+        let rbox = self.sig_rotated_box();
+        let stem = 26.0 * scale_factor.max(0.5);
+        (rbox.x + rbox.w * 0.5, rbox.y - stem)
+    }
+
     /// Hit test in document image pixel coordinates. `scale_factor` is `doc_px / screen_px`.
     pub fn hit_test(
         &self,
@@ -322,17 +342,30 @@ impl DocumentState {
         scale_factor: f32,
         measured_date_w: Option<f32>,
     ) -> Option<HitResult> {
-        let sbox = self.sig_box();
+        let rbox = self.sig_rotated_box();
         let handle_radius = 14.0 * scale_factor.max(0.5);
-        let hx = sbox.right();
-        let hy = sbox.bottom();
+
+        // 1. Top-center rotation handle
+        let (rx, ry) = self.sig_rotate_handle_pos(scale_factor);
+        if ((doc_x - rx).powi(2) + (doc_y - ry).powi(2)).sqrt() <= handle_radius {
+            return Some(HitResult {
+                target: LayerTarget::Signature,
+                mode: DragMode::Rotate,
+            });
+        }
+
+        // 2. Bottom-right resize handle
+        let hx = rbox.right();
+        let hy = rbox.bottom();
         if ((doc_x - hx).powi(2) + (doc_y - hy).powi(2)).sqrt() <= handle_radius {
             return Some(HitResult {
                 target: LayerTarget::Signature,
                 mode: DragMode::Resize,
             });
         }
-        if sbox.contains(doc_x, doc_y) {
+
+        // 3. Signature body move
+        if rbox.contains(doc_x, doc_y) {
             return Some(HitResult {
                 target: LayerTarget::Signature,
                 mode: DragMode::Move,

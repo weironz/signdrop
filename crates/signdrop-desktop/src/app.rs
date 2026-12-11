@@ -23,11 +23,16 @@ use signdrop_core::{
 };
 use signdrop_ocr::RustoOcrEngine;
 use signdrop_platform::{
-    LocalStorage, load_system_font, pick_image_file, read_clipboard_image, save_png_file,
-    today_date_string, write_clipboard_image,
+    LocalStorage, MergeFileKind, UpdateCheckResult, check_for_update, classify_merge_path,
+    download_and_apply_update, load_system_font, pick_image_file, pick_sign_document_file,
+    read_clipboard_image, save_png_file, today_date_string, write_clipboard_image,
 };
 
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
 use crate::image_util::rgba_to_render_image;
+use crate::merger::PdfMergerState;
 use crate::stage::{SharedCanvasMetrics, StageRenderData, build_stage_canvas};
 use crate::wizard::{ExtractionWizard, WizardAction, checkerboard_backdrop};
 
@@ -68,37 +73,66 @@ enum OcrStatus {
     Unavailable(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppMode {
+    Sign,
+    MergePdf,
+}
+
+#[derive(Clone)]
+pub(crate) struct ActivePdfSignContext {
+    pub file_name: String,
+    pub bytes: Arc<Vec<u8>>,
+    pub page_count: usize,
+    pub current_page: usize,
+    pub linked_merge_page_id: Option<u64>,
+    pub is_image_from_merge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Downloading(String),
+    Applying(String),
+}
+
 pub struct SignDropApp {
+    pub(crate) mode: AppMode,
+    pub(crate) merger: PdfMergerState,
+    pub(crate) active_pdf_sign: Option<ActivePdfSignContext>,
     focus_handle: FocusHandle,
     storage: LocalStorage,
     config: AppConfig,
     signatures: Vec<SignatureMeta>,
     active_sig_id: Option<String>,
     templates: Vec<TemplateMemory>,
-    font_renderer: Option<FontRenderer>,
+    pub(crate) font_renderer: Option<FontRenderer>,
 
     // Shared background OCR engine
     ocr_engine: Arc<Mutex<Option<Arc<RustoOcrEngine>>>>,
     ocr_status: OcrStatus,
+    update_state: UpdateState,
     locating: bool,
     doc_generation: u64,
 
     // Document & image caches
-    bg_raw: Option<RgbaImage>,
+    pub(crate) app_logo: Option<Arc<RenderImage>>,
+    pub(crate) bg_raw: Option<RgbaImage>,
     bg_render: Option<Arc<RenderImage>>,
-    sig_raw: Option<RgbaImage>,
+    pub(crate) sig_raw: Option<RgbaImage>,
     sig_render: Option<Arc<RenderImage>>,
     sig_rotated_size: (u32, u32),
     sig_preview_render: Option<Arc<RenderImage>>,
 
     // Interactive state
-    state: DocumentState,
+    pub(crate) state: DocumentState,
     last_locate: Option<LocateResult>,
     active_candidate_idx: usize,
     show_locate_highlight: bool,
     drag: Option<ActiveDrag>,
     metrics: SharedCanvasMetrics,
-    dialog_open: bool,
+    pub(crate) dialog_open: bool,
 
     // Controls
     scale_slider: Entity<SliderState>,
@@ -157,9 +191,9 @@ impl SignDropApp {
         });
         let rotate_slider = cx.new(|_| {
             SliderState::new()
-                .min(-20.0)
-                .max(20.0)
-                .step(0.5)
+                .min(-180.0)
+                .max(180.0)
+                .step(1.0)
                 .default_value(state.sig_rotate_deg)
         });
         let opacity_slider = cx.new(|_| {
@@ -248,8 +282,15 @@ impl SignDropApp {
             }),
         );
 
+        let app_logo = image::load_from_memory(APP_LOGO_PNG)
+            .ok()
+            .map(|img| rgba_to_render_image(&img.to_rgba8()));
+
         let ocr_engine: Arc<Mutex<Option<Arc<RustoOcrEngine>>>> = Arc::new(Mutex::new(None));
         let mut app = Self {
+            mode: AppMode::Sign,
+            merger: PdfMergerState::default(),
+            active_pdf_sign: None,
             focus_handle: cx.focus_handle(),
             storage,
             config,
@@ -259,8 +300,10 @@ impl SignDropApp {
             font_renderer,
             ocr_engine,
             ocr_status: OcrStatus::Loading,
+            update_state: UpdateState::Idle,
             locating: false,
             doc_generation: 0,
+            app_logo,
             bg_raw: None,
             bg_render: None,
             sig_raw,
@@ -328,7 +371,7 @@ impl SignDropApp {
         .detach();
     }
 
-    fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.toast_gen += 1;
         let current_gen = self.toast_gen;
         self.toast = Some(msg.into());
@@ -344,6 +387,74 @@ impl SignDropApp {
                     cx.notify();
                 }
             });
+        })
+        .detach();
+    }
+
+    fn check_and_auto_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_state != UpdateState::Idle {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let is_portable = self.storage.is_portable();
+        self.show_toast(format!("正在检查更新（当前 v{APP_VERSION}）..."), cx);
+
+        cx.spawn_in(window, async move |this, cx| {
+            let check_res = cx
+                .background_executor()
+                .spawn(async move { check_for_update(APP_VERSION) })
+                .await;
+
+            match check_res {
+                Ok(UpdateCheckResult::UpToDate { current, .. }) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.update_state = UpdateState::Idle;
+                        this.show_toast(format!("当前已是最新版本 (v{current})"), cx);
+                    });
+                }
+                Ok(UpdateCheckResult::UpdateAvailable(info)) => {
+                    let tag = info.tag_name.clone();
+                    let _ = this.update(cx, |this, cx| {
+                        this.update_state = UpdateState::Downloading(tag.clone());
+                        this.show_toast(format!("发现新版本 {tag}，正在下载并自动校验更新..."), cx);
+                    });
+
+                    let dl_info = info.clone();
+                    let apply_res = cx
+                        .background_executor()
+                        .spawn(async move { download_and_apply_update(&dl_info, is_portable) })
+                        .await;
+
+                    match apply_res {
+                        Ok(_) => {
+                            let tag_done = info.tag_name.clone();
+                            let _ = this.update(cx, |this, cx| {
+                                this.update_state = UpdateState::Applying(tag_done.clone());
+                                this.show_toast(
+                                    format!("校验通过，正在退出当前程序并自动更新至 {tag_done}..."),
+                                    cx,
+                                );
+                            });
+                            cx.background_executor()
+                                .timer(Duration::from_millis(250))
+                                .await;
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            let _ = this.update(cx, |this, cx| {
+                                this.update_state = UpdateState::Idle;
+                                this.show_toast(format!("自动更新失败: {e}"), cx);
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.update_state = UpdateState::Idle;
+                        this.show_toast(format!("检查更新失败: {e}"), cx);
+                    });
+                }
+            }
         })
         .detach();
     }
@@ -410,7 +521,12 @@ impl SignDropApp {
             .update(cx, |s, cx| s.set_value(dsz, window, cx));
     }
 
-    fn load_document_image(&mut self, img: RgbaImage, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_document_image(
+        &mut self,
+        img: RgbaImage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (w, h) = img.dimensions();
         self.doc_generation += 1;
         self.state.bg_width = w;
@@ -547,7 +663,10 @@ impl SignDropApp {
 
     fn paste_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match read_clipboard_image() {
-            Ok(Some(img)) => self.load_document_image(img, window, cx),
+            Ok(Some(img)) => {
+                self.active_pdf_sign = None;
+                self.load_document_image(img, window, cx);
+            }
             Ok(None) => self.show_toast("剪贴板中没有图片，请先在聊天窗口复制单据截图", cx),
             Err(e) => self.show_toast(format!("读取剪贴板失败: {e}"), cx),
         }
@@ -561,7 +680,9 @@ impl SignDropApp {
         cx.spawn_in(window, async move |this, cx| {
             let picked = cx
                 .background_executor()
-                .spawn(async move { pick_image_file("选择需要签名的单据图片") })
+                .spawn(async move {
+                    pick_sign_document_file("选择需要签名的图片或 PDF 文档")
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.dialog_open = false;
@@ -573,10 +694,20 @@ impl SignDropApp {
         .detach();
     }
 
-    fn load_document_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_document_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if classify_merge_path(&path) == Some(MergeFileKind::Pdf) {
+            self.load_pdf_for_signing(path, window, cx);
+            return;
+        }
+        self.active_pdf_sign = None;
         match image::open(&path) {
             Ok(dyn_img) => self.load_document_image(dyn_img.to_rgba8(), window, cx),
-            Err(e) => self.show_toast(format!("无法读取图片: {e}"), cx),
+            Err(e) => self.show_toast(format!("无法读取文档: {e}"), cx),
         }
     }
 
@@ -928,6 +1059,22 @@ impl SignDropApp {
                     ((drag.orig_scale_pct + dx_pct).clamp(4.0, 55.0) * 2.0).round() / 2.0;
                 self.sync_sliders(window, cx);
             }
+            DragMode::Rotate => {
+                let (cx_doc, cy_doc) = self.state.sig_box().center();
+                // Top-center handle sits at -90° (upwards), so angle 0° is straight up.
+                let raw_deg = (doc_y - cy_doc).atan2(doc_x - cx_doc).to_degrees() + 90.0;
+                let mut deg = ((raw_deg + 180.0).rem_euclid(360.0)) - 180.0;
+                // Gentle magnetic snap near cardinal angles (-180, -90, 0, 90, 180)
+                for snap in [-180.0f32, -90.0, 0.0, 90.0, 180.0] {
+                    if (deg - snap).abs() <= 3.5 {
+                        deg = snap;
+                        break;
+                    }
+                }
+                self.state.sig_rotate_deg = deg.round();
+                self.rebuild_signature_cache();
+                self.sync_sliders(window, cx);
+            }
         }
         cx.notify();
     }
@@ -1017,6 +1164,223 @@ impl SignDropApp {
                 .child("几何定位模式"),
         };
 
+        let version_pill = {
+            let (label, bg_hex, fg_hex, border_hex) = match &self.update_state {
+                UpdateState::Idle => (
+                    format!("v{APP_VERSION} · 检查更新"),
+                    0xf8fafc,
+                    0x475569,
+                    0xcbd5e1,
+                ),
+                UpdateState::Checking => {
+                    ("检查更新中...".to_string(), 0xfef3c7, 0x92400e, 0xfde68a)
+                }
+                UpdateState::Downloading(tag) => {
+                    (format!("下载 {tag}..."), 0xeff6ff, 0x1d4ed8, 0xbfdbfe)
+                }
+                UpdateState::Applying(tag) => {
+                    (format!("安装 {tag}..."), 0xecfdf5, 0x047857, 0xa7f3d0)
+                }
+            };
+            div()
+                .id("btn-check-update")
+                .cursor_pointer()
+                .text_xs()
+                .px_2p5()
+                .py_0p5()
+                .rounded_full()
+                .bg(rgb(bg_hex))
+                .border_1()
+                .border_color(rgb(border_hex))
+                .text_color(rgb(fg_hex))
+                .hover(|s| s.bg(rgb(0xeff6ff)).text_color(rgb(0x1d4ed8)))
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.check_and_auto_update(window, cx);
+                }))
+        };
+
+        let mode_switcher = {
+            let is_sign = self.mode == AppMode::Sign;
+            let merge_label = if self.merger.items.is_empty() {
+                "PDF 合并".to_string()
+            } else {
+                format!("PDF 合并 ({} 页)", self.merger.total_pages())
+            };
+            div()
+                .flex()
+                .items_center()
+                .p_0p5()
+                .rounded_lg()
+                .bg(rgb(0xf1f5f9))
+                .border_1()
+                .border_color(rgb(0xe2e8f0))
+                .child(
+                    div()
+                        .id("tab-mode-sign")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .font_weight(if is_sign {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .bg(if is_sign {
+                            rgb(0xffffff)
+                        } else {
+                            rgb(0xf1f5f9)
+                        })
+                        .text_color(if is_sign {
+                            rgb(0x1d4ed8)
+                        } else {
+                            rgb(0x64748b)
+                        })
+                        .child("智能签名")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mode = AppMode::Sign;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("tab-mode-merge")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .font_weight(if !is_sign {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .bg(if !is_sign {
+                            rgb(0xffffff)
+                        } else {
+                            rgb(0xf1f5f9)
+                        })
+                        .text_color(if !is_sign {
+                            rgb(0x1d4ed8)
+                        } else {
+                            rgb(0x64748b)
+                        })
+                        .child(merge_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mode = AppMode::MergePdf;
+                            cx.notify();
+                        })),
+                )
+        };
+
+        let right_actions = if self.mode == AppMode::Sign {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("btn-open")
+                        .label("打开图片/PDF")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_document_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-paste")
+                        .label("粘贴截图")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.paste_from_clipboard(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-locate")
+                        .label("智能定位")
+                        .disabled(!has_doc || self.locating)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.trigger_smart_locate(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-reset")
+                        .label("重置")
+                        .disabled(!has_doc)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_position(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-send-merge")
+                        .label("加入合并")
+                        .disabled(!has_doc)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_signed_doc_to_merger(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-copy")
+                        .primary()
+                        .label("复制成品图")
+                        .disabled(!has_doc)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_result_to_clipboard(cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-save")
+                        .label("保存 PNG")
+                        .disabled(!has_doc)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_result_png(window, cx);
+                        })),
+                )
+        } else {
+            let can_export = !self.merger.items.is_empty() && !self.merger.merging;
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("hdr-merge-folder")
+                        .label("选择文件夹")
+                        .disabled(self.merger.scanning)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pick_merge_folder_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("hdr-merge-files")
+                        .label("添加文件")
+                        .disabled(self.merger.scanning)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pick_merge_files_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("hdr-merge-clear")
+                        .label("清空")
+                        .disabled(self.merger.items.is_empty() || self.merger.merging)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.merger.clear();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("hdr-merge-export")
+                        .primary()
+                        .label(if self.merger.merging {
+                            "合并中..."
+                        } else {
+                            "合并导出 PDF"
+                        })
+                        .disabled(!can_export)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.export_merged_pdf(window, cx);
+                        })),
+                )
+        };
+
         div()
             .h(px(56.0))
             .w_full()
@@ -1034,76 +1398,25 @@ impl SignDropApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_base()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0f172a))
-                            .child("SignDrop"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(self.app_logo.clone(), |el, logo| {
+                                el.child(img(logo).w(px(28.0)).h(px(28.0)))
+                            })
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x0f172a))
+                                    .child("SignDrop"),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_full()
-                            .bg(rgb(0xeff6ff))
-                            .text_color(rgb(0x1d4ed8))
-                            .child("100% 本地离线"),
-                    )
-                    .child(ocr_pill),
+                    .child(mode_switcher)
+                    .child(version_pill)
+                    .when(self.mode == AppMode::Sign, |el| el.child(ocr_pill)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("btn-open")
-                            .label("打开图片")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_document_dialog(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-paste")
-                            .label("粘贴截图")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.paste_from_clipboard(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-locate")
-                            .label("智能定位")
-                            .disabled(!has_doc || self.locating)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.trigger_smart_locate(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-reset")
-                            .label("重置")
-                            .disabled(!has_doc)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.reset_position(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-copy")
-                            .primary()
-                            .label("复制成品图")
-                            .disabled(!has_doc)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.copy_result_to_clipboard(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-save")
-                            .label("保存 PNG")
-                            .disabled(!has_doc)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_result_png(window, cx);
-                            })),
-                    ),
-            )
+            .child(right_actions)
     }
 
     fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1146,6 +1459,9 @@ impl SignDropApp {
                         .flex_col()
                         .items_center()
                         .gap_3()
+                        .when_some(self.app_logo.clone(), |el, logo| {
+                            el.child(img(logo).w(px(56.0)).h(px(56.0)).mb_1())
+                        })
                         .child(
                             div()
                                 .text_lg()
@@ -1174,7 +1490,7 @@ impl SignDropApp {
                                 )
                                 .child(
                                     Button::new("empty-open")
-                                        .label("选择本地图片")
+                                        .label("选择本地图片 / PDF")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_document_dialog(window, cx);
                                         })),
@@ -1184,22 +1500,29 @@ impl SignDropApp {
                 .into_any_element()
         };
 
+        let pdf_banner = self.render_sign_pdf_banner(cx);
+
         div()
-            .id("stage-wrap")
             .flex_1()
             .h_full()
-            .bg(rgb(0xf1f5f9))
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
-            .on_mouse_move(cx.listener(Self::handle_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
-            .on_scroll(cx.listener(Self::handle_scroll_wheel))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if let Some(first) = paths.paths().first() {
-                    this.load_document_path(first.clone(), window, cx);
-                }
-            }))
-            .child(content)
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .children(pdf_banner)
+            .child(
+                div()
+                    .id("stage-wrap")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(rgb(0xf1f5f9))
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+                    .on_mouse_move(cx.listener(Self::handle_mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
+                    .on_scroll(cx.listener(Self::handle_scroll_wheel))
+                    .child(content),
+            )
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1445,10 +1768,54 @@ impl SignDropApp {
                         &self.scale_slider,
                     ))
                     .child(self.render_slider_field(
-                        "旋转角度",
-                        format!("{:.1}°", self.state.sig_rotate_deg),
+                        "旋转角度（可拖画布上方圆点自由旋转）",
+                        format!("{:.0}°", self.state.sig_rotate_deg),
                         &self.rotate_slider,
                     ))
+                    .child(
+                        div().flex().items_center().gap_1p5().children(
+                            [
+                                ("rot-m90", "-90°", -90.0f32),
+                                ("rot-0", "0°", 0.0),
+                                ("rot-p90", "+90°", 90.0),
+                                ("rot-180", "180°", 180.0),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, deg)| {
+                                let active = (self.state.sig_rotate_deg - deg).abs() < 0.5;
+                                div()
+                                    .id(id)
+                                    .cursor_pointer()
+                                    .flex_1()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(if active {
+                                        rgb(0x2563eb)
+                                    } else {
+                                        rgb(0xe2e8f0)
+                                    })
+                                    .bg(if active { rgb(0xeff6ff) } else { rgb(0xf8fafc) })
+                                    .text_center()
+                                    .text_xs()
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if active { rgb(0x1d4ed8) } else { rgb(0x475569) })
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.state.push_undo();
+                                        this.state.sig_rotate_deg = deg;
+                                        this.rebuild_signature_cache();
+                                        this.sync_sliders(window, cx);
+                                        this.save_preferences();
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                    )
                     .child(self.render_slider_field(
                         "笔迹浓淡",
                         format!("{}%", (self.state.sig_opacity * 100.0).round() as i32),
@@ -1586,7 +1953,23 @@ impl Focusable for SignDropApp {
 }
 
 impl Render for SignDropApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep spring layout smoothly reflowing if window width changed while in MergePdf mode.
+        if self.mode == AppMode::MergePdf && !self.merger.items.is_empty() {
+            let keys = self.merger.active_card_keys();
+            let layout = self.merger.layout();
+            let needs_reflow = keys.iter().enumerate().any(|(idx, key)| {
+                let (tx, ty) = layout.slot_pos(idx);
+                self.merger
+                    .springs
+                    .get(key)
+                    .is_some_and(|sp| (sp.x - tx).abs() > 0.5 || (sp.y - ty).abs() > 0.5)
+            });
+            if needs_reflow && !self.merger.anim_scheduled {
+                self.ensure_merge_anim_loop(window, cx);
+            }
+        }
+
         let toast_el = self.toast.clone().map(|msg| {
             div()
                 .absolute()
@@ -1638,13 +2021,16 @@ impl Render for SignDropApp {
             .on_action(cx.listener(|this, _: &NudgeFastRight, _, cx| this.nudge(10.0, 0.0, cx)))
             .on_action(cx.listener(|this, _: &NudgeFastUp, _, cx| this.nudge(0.0, -10.0, cx)))
             .on_action(cx.listener(|this, _: &NudgeFastDown, _, cx| this.nudge(0.0, 10.0, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop(paths.paths(), window, cx);
+            }))
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(0xf1f5f9))
             .child(self.render_header(cx))
-            .child(
+            .child(if self.mode == AppMode::Sign {
                 div()
                     .flex_1()
                     .min_h_0()
@@ -1652,9 +2038,13 @@ impl Render for SignDropApp {
                     .flex()
                     .flex_row()
                     .child(self.render_stage(cx))
-                    .child(self.render_sidebar(cx)),
-            )
+                    .child(self.render_sidebar(cx))
+                    .into_any_element()
+            } else {
+                self.render_merge_workspace(cx).into_any_element()
+            })
             .children(toast_el)
+            .children(self.render_page_lightbox(cx))
             .children(self.wizard.clone())
     }
 }

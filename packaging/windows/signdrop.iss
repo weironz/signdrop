@@ -2,7 +2,7 @@
 ; Per-user installation (no UAC admin prompt required) with bundled 100% offline PP-OCRv6 Tiny models.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.1"
+  #define MyAppVersion "0.1.2"
 #endif
 
 #ifndef StagingDir
@@ -31,6 +31,9 @@ OutputDir={#OutputDir}
 OutputBaseFilename=SignDrop-v{#MyAppVersion}-windows-x86_64-setup
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\SignDrop.exe
+CloseApplications=force
+CloseApplicationsFilter=SignDrop.exe,signdrop-desktop.exe
+RestartApplications=no
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -57,4 +60,15 @@ Name: "{autoprograms}\SignDrop"; Filename: "{app}\SignDrop.exe"
 Name: "{autodesktop}\SignDrop"; Filename: "{app}\SignDrop.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\SignDrop.exe"; Description: "Launch SignDrop now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\SignDrop.exe"; Description: "Launch SignDrop now"; Flags: nowait postinstall
+
+[Code]
+function InitializeSetup(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  // Force-terminate any currently running SignDrop instance before installing/upgrading
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM SignDrop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM signdrop-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := True;
+end;

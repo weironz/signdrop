@@ -172,9 +172,9 @@ pub fn build_stage_canvas(data: StageRenderData) -> impl IntoElement {
                     false,
                 );
 
-                // Selection box & bottom-right resize handle
+                // Selection box, top-center rotation handle, and bottom-right resize handle
                 if data_paint.state.selected == Some(LayerTarget::Signature) {
-                    let sel_bounds = metrics.doc_rect_to_screen(sbox);
+                    let sel_bounds = metrics.doc_rect_to_screen(draw_rect);
                     window.paint_quad(PaintQuad {
                         bounds: sel_bounds,
                         corner_radii: Corners::all(px(2.0)),
@@ -183,6 +183,62 @@ pub fn build_stage_canvas(data: StageRenderData) -> impl IntoElement {
                         border_color: rgb(0x2563eb).into(),
                         border_style: BorderStyle::Dashed,
                     });
+
+                    // Top-center stem + circular free-rotation handle (360° drag)
+                    let top_cx = sel_bounds.origin.x + sel_bounds.size.width * 0.5;
+                    let stem_h = px(26.0);
+                    let stem_bounds = Bounds::new(
+                        point(top_cx - px(0.75), sel_bounds.origin.y - stem_h),
+                        size(px(1.5), stem_h),
+                    );
+                    window.paint_quad(PaintQuad {
+                        bounds: stem_bounds,
+                        corner_radii: Corners::default(),
+                        background: rgb(0x2563eb).into(),
+                        border_widths: Edges::default(),
+                        border_color: transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
+
+                    let rr = 7.0f32;
+                    let rot_bounds = Bounds::new(
+                        point(top_cx - px(rr), sel_bounds.origin.y - stem_h - px(rr)),
+                        size(px(rr * 2.0), px(rr * 2.0)),
+                    );
+                    window.paint_quad(PaintQuad {
+                        bounds: rot_bounds,
+                        corner_radii: Corners::all(px(rr)),
+                        background: rgb(0xffffff).into(),
+                        border_widths: Edges::all(px(2.5)),
+                        border_color: rgb(0x2563eb).into(),
+                        border_style: BorderStyle::Solid,
+                    });
+
+                    // Live degree badge next to rotation handle when rotated
+                    if data_paint.state.sig_rotate_deg.abs() >= 0.5 {
+                        let deg_label: SharedString =
+                            format!("{:.0}°", data_paint.state.sig_rotate_deg).into();
+                        let run = TextRun {
+                            len: deg_label.len(),
+                            font: window.text_style().font(),
+                            color: rgb(0x1d4ed8).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped =
+                            window
+                                .text_system()
+                                .shape_line(deg_label, px(11.0), &[run], None);
+                        let _ = shaped.paint(
+                            point(top_cx + px(12.0), sel_bounds.origin.y - stem_h - px(7.0)),
+                            px(14.0),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
 
                     // Bottom-right circular resize handle
                     let r = 6.0f32;

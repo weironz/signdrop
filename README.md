@@ -1,4 +1,8 @@
-# SignDrop（贴签）
+<p align="left">
+  <img src="./assets/logo.svg" alt="SignDrop Logo" width="64" height="64" />
+</p>
+
+# SignDrop
 
 > **100% 本地离线 · 纯 Rust + GPUI 驱动的跨平台智能签名桌面小工具**
 
