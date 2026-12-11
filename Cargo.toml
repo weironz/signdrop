@@ -32,6 +32,11 @@ signdrop-ocr = { path = "crates/signdrop-ocr" }
 signdrop-platform = { path = "crates/signdrop-platform" }
 
 [profile.release]
+opt-level = 2
+strip = true
+
+[profile.dist]
+inherits = "release"
 opt-level = "s"
 lto = "thin"
 codegen-units = 1

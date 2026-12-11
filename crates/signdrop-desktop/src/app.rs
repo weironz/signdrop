@@ -1428,11 +1428,23 @@ impl Render for SignDropApp {
 }
 
 pub fn bind_shortcuts(cx: &mut App) {
+    #[cfg(target_os = "macos")]
     cx.bind_keys([
-        KeyBinding::new("secondary-v", PasteImage, Some("SignDrop")),
-        KeyBinding::new("secondary-shift-c", CopyResult, Some("SignDrop")),
-        KeyBinding::new("secondary-s", SavePng, Some("SignDrop")),
-        KeyBinding::new("secondary-z", UndoMove, Some("SignDrop")),
+        KeyBinding::new("cmd-v", PasteImage, Some("SignDrop")),
+        KeyBinding::new("cmd-shift-c", CopyResult, Some("SignDrop")),
+        KeyBinding::new("cmd-s", SavePng, Some("SignDrop")),
+        KeyBinding::new("cmd-z", UndoMove, Some("SignDrop")),
+    ]);
+
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-v", PasteImage, Some("SignDrop")),
+        KeyBinding::new("ctrl-shift-c", CopyResult, Some("SignDrop")),
+        KeyBinding::new("ctrl-s", SavePng, Some("SignDrop")),
+        KeyBinding::new("ctrl-z", UndoMove, Some("SignDrop")),
+    ]);
+
+    cx.bind_keys([
         KeyBinding::new("tab", CycleCandidate, Some("SignDrop")),
         KeyBinding::new("left", NudgeLeft, Some("SignDrop")),
         KeyBinding::new("right", NudgeRight, Some("SignDrop")),
