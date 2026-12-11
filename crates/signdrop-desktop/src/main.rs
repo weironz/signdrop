@@ -25,10 +25,15 @@ fn main() {
                 ..Default::default()
             };
 
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let task = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| SignDropApp::new(window, cx))
+            });
+            cx.spawn(async move |_| {
+                if let Err(err) = task.await {
+                    eprintln!("SignDrop failed to open window: {err:#}");
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
             cx.activate(true);
         });
 }
