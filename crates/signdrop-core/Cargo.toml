@@ -1,0 +1,12 @@
+[package]
+name = "signdrop-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust image extraction, smart table locator, and compositing core for SignDrop (WASM compatible)"
+
+[dependencies]
+ab_glyph.workspace = true
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true

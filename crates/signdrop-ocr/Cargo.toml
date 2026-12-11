@@ -1,0 +1,12 @@
+[package]
+name = "signdrop-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform pure-Rust offline OCR engine adapter (PP-OCRv6 Tiny via rusto-rs) for SignDrop"
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+rusto-rs.workspace = true
+signdrop-core.workspace = true

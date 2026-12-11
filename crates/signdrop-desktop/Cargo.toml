@@ -1,0 +1,15 @@
+[package]
+name = "signdrop-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "100% offline smart signature desktop application powered by GPUI"
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+signdrop-core.workspace = true
+signdrop-ocr.workspace = true
+signdrop-platform.workspace = true
