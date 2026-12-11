@@ -74,7 +74,7 @@ release:
 
 # 构建可分发桌面安装包 + 便携版 + SHA256 (Windows 本地发版)
 [group('release')]
-package version="0.1.0" profile="release":
+package version="0.1.1" profile="release":
     .\scripts\build-release-windows.ps1 -Version {{version}} -Profile {{profile}}
 
 # 清理构建产物

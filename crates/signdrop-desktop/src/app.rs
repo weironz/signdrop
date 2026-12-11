@@ -98,6 +98,7 @@ pub struct SignDropApp {
     show_locate_highlight: bool,
     drag: Option<ActiveDrag>,
     metrics: SharedCanvasMetrics,
+    dialog_open: bool,
 
     // Controls
     scale_slider: Entity<SliderState>,
@@ -272,6 +273,7 @@ impl SignDropApp {
             show_locate_highlight: false,
             drag: None,
             metrics: Rc::new(Cell::new(None)),
+            dialog_open: false,
             scale_slider,
             rotate_slider,
             opacity_slider,
@@ -552,9 +554,23 @@ impl SignDropApp {
     }
 
     fn open_document_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = pick_image_file("选择需要签名的单据图片") {
-            self.load_document_path(path, window, cx);
+        if self.dialog_open {
+            return;
         }
+        self.dialog_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_image_file("选择需要签名的单据图片") })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.dialog_open = false;
+                if let Some(path) = picked {
+                    this.load_document_path(path, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn load_document_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,61 +581,90 @@ impl SignDropApp {
     }
 
     fn open_extraction_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = pick_image_file("选择白纸手写签名照片（打开抠图预览向导）")
-        else {
+        if self.dialog_open {
             return;
-        };
-        let Ok(dyn_img) = image::open(&path) else {
-            self.show_toast("无法打开选中的照片", cx);
-            return;
-        };
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("我的签名")
-            .to_string();
-        let weak = cx.entity().downgrade();
-        let wizard = cx.new(|cx| {
-            ExtractionWizard::new(
-                dyn_img.to_rgba8(),
-                stem,
-                window,
-                cx,
-                move |action, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.wizard = None;
-                        match action {
-                            WizardAction::Cancel => cx.notify(),
-                            WizardAction::Save { name, image } => {
-                                this.persist_and_activate_signature(
-                                    &name,
-                                    image,
-                                    "已抠图并保存",
-                                    cx,
-                                );
+        }
+        self.dialog_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = pick_image_file("选择白纸手写签名照片（打开抠图预览向导）")?;
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("我的签名")
+                        .to_string();
+                    Some((stem, image::open(&path).map(|d| d.to_rgba8())))
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.dialog_open = false;
+                let Some((stem, img_res)) = picked else {
+                    return;
+                };
+                let Ok(rgba) = img_res else {
+                    this.show_toast("无法打开选中的照片", cx);
+                    return;
+                };
+                let weak = cx.entity().downgrade();
+                let wizard = cx.new(|cx| {
+                    ExtractionWizard::new(rgba, stem, window, cx, move |action, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.wizard = None;
+                            match action {
+                                WizardAction::Cancel => cx.notify(),
+                                WizardAction::Save { name, image } => {
+                                    this.persist_and_activate_signature(
+                                        &name,
+                                        image,
+                                        "已抠图并保存",
+                                        cx,
+                                    );
+                                }
                             }
-                        }
-                    });
-                },
-            )
-        });
-        self.wizard = Some(wizard);
-        cx.notify();
+                        });
+                    })
+                });
+                this.wizard = Some(wizard);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn import_transparent_png(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = pick_image_file("选择已有透明底签名 PNG") else {
+    fn import_transparent_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
             return;
-        };
-        let Ok(dyn_img) = image::open(&path) else {
-            self.show_toast("无法打开选中的签名图片", cx);
-            return;
-        };
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("我的签名");
-        self.persist_and_activate_signature(stem, dyn_img.to_rgba8(), "已导入", cx);
+        }
+        self.dialog_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = pick_image_file("选择已有透明底签名 PNG")?;
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("我的签名")
+                        .to_string();
+                    Some((stem, image::open(&path).map(|d| d.to_rgba8())))
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.dialog_open = false;
+                let Some((stem, img_res)) = picked else {
+                    return;
+                };
+                match img_res {
+                    Ok(rgba) => this.persist_and_activate_signature(&stem, rgba, "已导入", cx),
+                    Err(e) => this.show_toast(format!("无法打开选中的签名图片: {e}"), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn persist_and_activate_signature(
@@ -736,31 +781,49 @@ impl SignDropApp {
         }
     }
 
-    fn save_result_png(&mut self, cx: &mut Context<Self>) {
-        let Some(ref bg) = self.bg_raw else {
+    fn save_result_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
             return;
-        };
-        let default_name = format!("已签名_{}.png", today_date_string());
-        let Some(path) = save_png_file(&default_name) else {
-            return;
-        };
-        let composed = compose_document(
-            bg,
-            self.sig_raw.as_ref(),
-            &self.state,
-            self.font_renderer.as_ref(),
-        );
-        match encode_png(&composed).and_then(|bytes| {
-            std::fs::write(&path, bytes)?;
-            Ok(())
-        }) {
-            Ok(()) => {
-                self.save_preferences();
-                self.save_template_memory();
-                self.show_toast(format!("已保存至 {}", path.display()), cx);
-            }
-            Err(e) => self.show_toast(format!("保存 PNG 失败: {e}"), cx),
         }
+        let Some(bg) = self.bg_raw.clone() else {
+            return;
+        };
+        let sig = self.sig_raw.clone();
+        let state = self.state.clone();
+        let font = self.font_renderer.clone();
+        let default_name = format!("已签名_{}.png", today_date_string());
+        self.dialog_open = true;
+
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = save_png_file(&default_name)?;
+                    let composed = compose_document(&bg, sig.as_ref(), &state, font.as_ref());
+                    let res = encode_png(&composed).and_then(|bytes| {
+                        std::fs::write(&path, bytes)?;
+                        Ok(path)
+                    });
+                    Some(res)
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.dialog_open = false;
+                let Some(res) = outcome else {
+                    return;
+                };
+                match res {
+                    Ok(path) => {
+                        this.save_preferences();
+                        this.save_template_memory();
+                        this.show_toast(format!("已保存至 {}", path.display()), cx);
+                    }
+                    Err(e) => this.show_toast(format!("保存 PNG 失败: {e}"), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn reset_position(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -974,7 +1037,7 @@ impl SignDropApp {
                             .text_base()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0x0f172a))
-                            .child("SignDrop 贴签"),
+                            .child("SignDrop"),
                     )
                     .child(
                         div()
@@ -1036,8 +1099,8 @@ impl SignDropApp {
                         Button::new("btn-save")
                             .label("保存 PNG")
                             .disabled(!has_doc)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_result_png(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_result_png(window, cx);
                             })),
                     ),
             )
@@ -1355,8 +1418,8 @@ impl SignDropApp {
                             .child(
                                 Button::new("btn-import-png")
                                     .label("导入透明 PNG")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.import_transparent_png(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.import_transparent_png(window, cx);
                                     })),
                             ),
                     )
@@ -1553,8 +1616,8 @@ impl Render for SignDropApp {
             .on_action(cx.listener(|this, _: &CopyResult, _, cx| {
                 this.copy_result_to_clipboard(cx);
             }))
-            .on_action(cx.listener(|this, _: &SavePng, _, cx| {
-                this.save_result_png(cx);
+            .on_action(cx.listener(|this, _: &SavePng, window, cx| {
+                this.save_result_png(window, cx);
             }))
             .on_action(cx.listener(|this, _: &UndoMove, window, cx| {
                 if this.state.undo() {
