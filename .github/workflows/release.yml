@@ -1,0 +1,29 @@
+name: Release
+
+# Manual trigger (local builds via `just package` can also publish directly via `gh release create`)
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - name: Build Windows installer & portable archive
+        shell: pwsh
+        run: .\scripts\build-release-windows.ps1 -Version "${{ inputs.version }}" -Profile dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signdrop-windows-x86_64
+          path: |
+            dist/SignDrop-v*-windows-x86_64-setup.exe
+            dist/SignDrop-v*-windows-x86_64-portable.zip
+            dist/SHA256SUMS.txt

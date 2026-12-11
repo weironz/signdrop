@@ -1,0 +1,24 @@
+name: CI
+
+# Manual trigger by default (change to push/pull_request when Actions quota is available)
+on:
+  workflow_dispatch:
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --workspace
+      - name: Guard signdrop-core WASM32 compatibility
+        run: cargo check -p signdrop-core --target wasm32-unknown-unknown

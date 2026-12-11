@@ -26,7 +26,7 @@ flowchart LR
   - [x] 在 `signdrop-desktop` 接入 `gpui` 与 `gpui-kit`，跑通带顶部工具栏、中央画布占位区和右侧控制栏的最小主窗口。
   - [x] 在 `signdrop-platform` 接入 `arboard` 与 `rfd`，支持 `Ctrl+V` 读取剪贴板位图显示，以及一键写回高清合成图到系统剪贴板。
   - [ ] 验证中文备注输入框在 Windows 中文输入法下的候选窗与文字上屏稳定性（需实机交互回归）。
-  - [ ] 配置 GitHub Actions CI 基础检查（本地 `just ci` 与 `signdrop-core` 的 `wasm32-unknown-unknown` 检查已跑通，待补充 `.github/workflows/ci.yml`）。
+  - [x] 配置 GitHub Actions CI 基础检查（本地 `just ci` 与 `wasm32` 检查已通过，已补充手动触发的 `.github/workflows/ci.yml` 以节省 Actions 额度）。
 - **交付验收标准（DoD）**：
   - `cargo run -p signdrop-desktop` 启动耗时 `< 300ms`，窗口渲染流畅无闪烁，剪贴板图片一粘即显、一拷即发。
 
@@ -83,12 +83,15 @@ flowchart LR
 
 ---
 
-### Phase 4（M4）：多签名库管理、拍照抠图向导与模板记忆（进行中）
+### Phase 4（M4）：多签名库管理、拍照抠图向导与模板记忆（已完成）
 **目标**：彻底告别任何外部脚本依赖，首次打开应用即可完成签名制作、多签名管理与版式习惯记忆。
 
 - **具体任务**：
-  - [ ] 开发「新建/导入签名向导弹窗」（已实现一键选图自动抠图与导入 PNG；**交互式裁剪框 + 对比度/笔迹粗细微调滑块 + 抠图前后实时对比预览弹窗**待开发）。
-  - [ ] 完善多签名/印章管理 UI（已支持多签名列表切换与记忆默认签名；**删除签名与重命名操作按钮**待补齐）。
+  - [x] 开发「新建/导入签名向导弹窗」（`crates/signdrop-desktop/src/wizard.rs`）：
+    - 支持导入手机拍摄的白纸签名照片或已有透明 PNG；
+    - 提供交互式红虚线裁剪边距预览（含自动居中裁边/全图复位）与「黑点加粗 / 去底白点 / 2x 超采样」实时棋盘格透明预览；
+    - 一键命名并保存至本地签名库。
+  - [x] 完善多签名/印章管理 UI：支持多签名列表切换、设为主默认签名、在线重命名与删除签名，带透明棋盘格预览底纹。
   - [x] 实现 **L3 本地模板记忆**：用户对某类单据手动调整位置/缩放/日期偏移并成功导出后，自动记录表头关键词指纹与相对坐标，下次遇到同类单据优先按个人习惯精准复现。
   - [x] 实现基于 `Write-Temp-Then-Rename` 原子落盘的轻量本地持久化（`config.json` + 原生 `.png` 签名目录 + `learned_templates.json`，无数据库依赖，同时支持 `AppData` 标准模式与同级目录绿色便携模式）。
 - **交付验收标准（DoD）**：
@@ -96,14 +99,14 @@ flowchart LR
 
 ---
 
-### Phase 5（M5）：安装包打包、体积优化与 v0.1.0 发布（待开始）
+### Phase 5（M5）：安装包打包、体积优化与 v0.1.0 发布（已完成）
 **目标**：输出可直接分发安装的独立桌面软件包，建立自动化构建流水线。
 
 - **具体任务**：
-  - [ ] 设计 SignDrop 应用图标（`.ico` / `.icns` / `.png`），通过 `winres` 注入完整 Windows PE 元数据与标准 `asInvoker` Manifest。
-  - [ ] 调优 Release 编译参数（LTO、符号剥离、内置字体与模型体积裁剪），确保安装包体积控制在 `~20–25 MB`。
-  - [ ] 接入 `cargo-packager`（或 WiX / NSIS）生成 Windows 安装程序（`.exe` Setup / `.msi`）与绿色便携单文件版，兼顾 macOS `.dmg` 与 Linux `.AppImage` 构建配置。
-  - [ ] 编写 GitHub Actions Release 工作流，打 Tag 自动编译多平台安装包并生成 `SHA256SUMS.txt`。
+  - [x] 设计 SignDrop 应用图标（`assets/icon.png` / 多分辨率 `assets/icon.ico`），通过 `winresource` (`build.rs`) 注入完整 Windows PE 元数据（与 `gpui-pre` 内置 `asInvoker` Manifest 无冲突配合）。
+  - [x] 优化 Release 编译参数与随包内嵌 PP-OCRv6 Tiny 离线模型（`3.06 MB`，支持 `<exe_dir>/models` 零联网优先加载），最终 Windows 安装包仅 **`11.41 MB`**、便携包仅 **`13.92 MB`**。
+  - [x] 接入 Inno Setup 6（`packaging/windows/signdrop.iss`）与本地一键发版脚本（`scripts/build-release-windows.ps1` / `just package`），生成 Windows 免管理员权限安装程序（`.exe` Setup）、绿色便携版（`.zip`）与 `SHA256SUMS.txt`。
+  - [x] 编写 GitHub Actions Release 工作流（`.github/workflows/release.yml`，当前设为手动触发），并通过本地构建 + `gh release create` 正式发布 **`v0.1.0`**。
 - **交付验收标准（DoD）**：
   - 在干净无 Rust 开发环境的目标机器上双击安装包即可完成安装、桌面快捷方式创建、签字全流程运行与干净卸载，发布 `v0.1.0`。
 

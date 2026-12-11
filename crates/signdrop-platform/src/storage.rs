@@ -57,6 +57,20 @@ impl LocalStorage {
         self.root.join("models")
     }
 
+    /// Return `<exe_dir>/models` if bundled PP-OCRv6 Tiny weights are shipped alongside the binary.
+    pub fn bundled_models_dir() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?.join("models");
+        if dir.join("ppocrv6_tiny_fp16_det.mnn").exists()
+            && dir.join("ppocrv6_tiny_fp16_rec.mnn").exists()
+            && dir.join("ppocrv6_dict.txt").exists()
+        {
+            Some(dir)
+        } else {
+            None
+        }
+    }
+
     fn config_path(&self) -> PathBuf {
         self.root.join("config.json")
     }
@@ -109,6 +123,26 @@ impl LocalStorage {
         list.push(meta.clone());
         atomic_write_json(&self.signatures_index_path(), &list)?;
         Ok(meta)
+    }
+
+    pub fn rename_signature(&self, id: &str, new_name: &str) -> Result<Option<SignatureMeta>> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let mut list = self.list_signatures();
+        let mut updated = None;
+        for m in &mut list {
+            if m.id == id {
+                m.name = trimmed.to_string();
+                updated = Some(m.clone());
+                break;
+            }
+        }
+        if updated.is_some() {
+            atomic_write_json(&self.signatures_index_path(), &list)?;
+        }
+        Ok(updated)
     }
 
     pub fn delete_signature(&self, id: &str) -> Result<()> {

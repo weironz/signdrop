@@ -3,6 +3,7 @@
 mod app;
 mod image_util;
 mod stage;
+mod wizard;
 
 use app::{SignDropApp, bind_shortcuts};
 use gpui_kit::*;

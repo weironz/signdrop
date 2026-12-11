@@ -72,10 +72,10 @@ ci: fmt-check lint test check-wasm
 release:
     cargo build --release -p signdrop-desktop
 
-# 构建可分发桌面安装包 (需已安装 cargo-packager)
+# 构建可分发桌面安装包 + 便携版 + SHA256 (Windows 本地发版)
 [group('release')]
-package:
-    cargo packager --release
+package version="0.1.0" profile="release":
+    .\scripts\build-release-windows.ps1 -Version {{version}} -Profile {{profile}}
 
 # 清理构建产物
 [group('release')]

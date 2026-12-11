@@ -12,13 +12,14 @@ use gpui_kit::{
         slider::{Slider, SliderEvent, SliderState},
         switch::Switch,
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use image::RgbaImage;
 use signdrop_core::{
-    AppConfig, DocumentState, DragMode, ExtractOptions, FontRenderer, LayerTarget, LocateOptions,
-    LocateResult, OcrEngine, SignatureMeta, TemplateMemory, compose_document, encode_png,
-    extract_signature, locate_signature, model::INK_PRESETS, tint_and_rotate_signature,
+    AppConfig, DocumentState, DragMode, FontRenderer, LayerTarget, LocateOptions, LocateResult,
+    OcrEngine, SignatureMeta, TemplateMemory, compose_document, encode_png, locate_signature,
+    model::INK_PRESETS, tint_and_rotate_signature,
 };
 use signdrop_ocr::RustoOcrEngine;
 use signdrop_platform::{
@@ -28,6 +29,7 @@ use signdrop_platform::{
 
 use crate::image_util::rgba_to_render_image;
 use crate::stage::{SharedCanvasMetrics, StageRenderData, build_stage_canvas};
+use crate::wizard::{ExtractionWizard, WizardAction, checkerboard_backdrop};
 
 actions!(
     signdrop,
@@ -104,6 +106,9 @@ pub struct SignDropApp {
     date_size_slider: Entity<SliderState>,
     date_input: Entity<InputState>,
     user_name_input: Entity<InputState>,
+    rename_input: Entity<InputState>,
+    renaming_sig: bool,
+    wizard: Option<Entity<ExtractionWizard>>,
     _subscriptions: Vec<Subscription>,
 
     // Toast feedback
@@ -182,6 +187,7 @@ impl SignDropApp {
             st.set_value(initial_user_name, window, cx);
             st
         });
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(
@@ -272,6 +278,9 @@ impl SignDropApp {
             date_size_slider,
             date_input,
             user_name_input,
+            rename_input,
+            renaming_sig: false,
+            wizard: None,
             _subscriptions: subscriptions,
             toast: None,
             toast_gen: 0,
@@ -283,13 +292,21 @@ impl SignDropApp {
         app
     }
 
+    fn resolve_ocr_models_dir(&self) -> (PathBuf, bool) {
+        if let Some(bundled) = LocalStorage::bundled_models_dir() {
+            (bundled, false)
+        } else {
+            (self.storage.models_dir(), true)
+        }
+    }
+
     fn spawn_ocr_init(&mut self, cx: &mut Context<Self>) {
-        let models_dir = self.storage.models_dir();
+        let (models_dir, allow_download) = self.resolve_ocr_models_dir();
         let slot = self.ocr_engine.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { RustoOcrEngine::initialize(Some(&models_dir), true) })
+                .spawn(async move { RustoOcrEngine::initialize(Some(&models_dir), allow_download) })
                 .await;
 
             let _ = this.update(cx, |this, cx| match res {
@@ -420,7 +437,7 @@ impl SignDropApp {
         let user_name = self.config.user_name.clone();
         let templates = self.templates.clone();
         let ocr_slot = self.ocr_engine.clone();
-        let models_dir = self.storage.models_dir();
+        let (models_dir, allow_download) = self.resolve_ocr_models_dir();
 
         self.locating = true;
         cx.notify();
@@ -430,7 +447,7 @@ impl SignDropApp {
                 .background_executor()
                 .spawn(async move {
                     let engine_opt = ocr_slot.lock().ok().and_then(|g| g.clone()).or_else(|| {
-                        RustoOcrEngine::initialize(Some(&models_dir), true)
+                        RustoOcrEngine::initialize(Some(&models_dir), allow_download)
                             .ok()
                             .map(Arc::new)
                     });
@@ -547,37 +564,72 @@ impl SignDropApp {
         }
     }
 
-    fn import_signature_photo(&mut self, extract: bool, cx: &mut Context<Self>) {
-        let title = if extract {
-            "选择白纸手写签名照片（自动去底增强）"
-        } else {
-            "选择已有透明底签名 PNG"
+    fn open_extraction_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = pick_image_file("选择白纸手写签名照片（打开抠图预览向导）")
+        else {
+            return;
         };
-        let Some(path) = pick_image_file(title) else {
+        let Ok(dyn_img) = image::open(&path) else {
+            self.show_toast("无法打开选中的照片", cx);
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("我的签名")
+            .to_string();
+        let weak = cx.entity().downgrade();
+        let wizard = cx.new(|cx| {
+            ExtractionWizard::new(
+                dyn_img.to_rgba8(),
+                stem,
+                window,
+                cx,
+                move |action, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.wizard = None;
+                        match action {
+                            WizardAction::Cancel => cx.notify(),
+                            WizardAction::Save { name, image } => {
+                                this.persist_and_activate_signature(
+                                    &name,
+                                    image,
+                                    "已抠图并保存",
+                                    cx,
+                                );
+                            }
+                        }
+                    });
+                },
+            )
+        });
+        self.wizard = Some(wizard);
+        cx.notify();
+    }
+
+    fn import_transparent_png(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = pick_image_file("选择已有透明底签名 PNG") else {
             return;
         };
         let Ok(dyn_img) = image::open(&path) else {
             self.show_toast("无法打开选中的签名图片", cx);
             return;
         };
-        let rgba = dyn_img.to_rgba8();
-        let final_sig = if extract {
-            match extract_signature(&rgba, &ExtractOptions::default()) {
-                Ok(img) => img,
-                Err(e) => {
-                    self.show_toast(format!("自动抠图失败: {e}"), cx);
-                    return;
-                }
-            }
-        } else {
-            rgba
-        };
-
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("我的签名");
-        match self.storage.save_signature(stem, &final_sig) {
+        self.persist_and_activate_signature(stem, dyn_img.to_rgba8(), "已导入", cx);
+    }
+
+    fn persist_and_activate_signature(
+        &mut self,
+        name: &str,
+        final_sig: RgbaImage,
+        action_verb: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match self.storage.save_signature(name, &final_sig) {
             Ok(meta) => {
                 self.signatures = self.storage.list_signatures();
                 self.active_sig_id = Some(meta.id);
@@ -586,15 +638,67 @@ impl SignDropApp {
                 self.sig_raw = Some(final_sig);
                 self.rebuild_signature_cache();
                 self.save_preferences();
-                let mode = if extract {
-                    "已自动抠图并保存"
-                } else {
-                    "已导入"
-                };
-                self.show_toast(format!("{mode}签名「{}」", meta.name), cx);
+                self.show_toast(format!("{action_verb}签名「{}」", meta.name), cx);
             }
             Err(e) => self.show_toast(format!("保存签名失败: {e}"), cx),
         }
+    }
+
+    fn begin_rename_signature(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ref id) = self.active_sig_id else {
+            return;
+        };
+        let current = self
+            .signatures
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        self.rename_input
+            .update(cx, |st, cx| st.set_value(current, window, cx));
+        self.renaming_sig = true;
+        cx.notify();
+    }
+
+    fn commit_rename_signature(&mut self, cx: &mut Context<Self>) {
+        let Some(ref id) = self.active_sig_id else {
+            self.renaming_sig = false;
+            return;
+        };
+        let new_name = self.rename_input.read(cx).value().trim().to_string();
+        self.renaming_sig = false;
+        if new_name.is_empty() {
+            cx.notify();
+            return;
+        }
+        match self.storage.rename_signature(id, &new_name) {
+            Ok(Some(meta)) => {
+                self.signatures = self.storage.list_signatures();
+                self.show_toast(format!("已重命名为「{}」", meta.name), cx);
+            }
+            Ok(None) => cx.notify(),
+            Err(e) => self.show_toast(format!("重命名失败: {e}"), cx),
+        }
+    }
+
+    fn delete_signature_by_id(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Err(e) = self.storage.delete_signature(&id) {
+            self.show_toast(format!("删除签名失败: {e}"), cx);
+            return;
+        }
+        self.signatures = self.storage.list_signatures();
+        if self.active_sig_id.as_deref() == Some(id.as_str()) {
+            self.renaming_sig = false;
+            if let Some(first) = self.signatures.first().cloned() {
+                self.select_signature(first.id, cx);
+            } else {
+                self.active_sig_id = None;
+                self.sig_raw = None;
+                self.rebuild_signature_cache();
+                self.save_preferences();
+            }
+        }
+        self.show_toast("已删除签名", cx);
     }
 
     fn select_signature(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1092,18 +1196,21 @@ impl SignDropApp {
                 .gap_1p5()
                 .children(self.signatures.iter().enumerate().map(|(idx, meta)| {
                     let selected = self.active_sig_id.as_deref() == Some(&meta.id);
-                    let id = meta.id.clone();
+                    let id_sel = meta.id.clone();
+                    let id_del = meta.id.clone();
                     div()
                         .id(("sig-item", idx))
                         .px_2()
                         .py_1()
                         .rounded_md()
                         .text_xs()
-                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
                         .bg(if selected {
                             rgb(0xeff6ff)
                         } else {
-                            rgb(0xf8fafc)
+                            rgb(0xffffff)
                         })
                         .border_1()
                         .border_color(if selected {
@@ -1111,16 +1218,52 @@ impl SignDropApp {
                         } else {
                             rgb(0xe2e8f0)
                         })
-                        .text_color(if selected {
-                            rgb(0x1d4ed8)
-                        } else {
-                            rgb(0x334155)
-                        })
-                        .child(meta.name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_signature(id.clone(), cx);
-                        }))
+                        .child(
+                            div()
+                                .id(("sig-pick", idx))
+                                .cursor_pointer()
+                                .text_color(if selected {
+                                    rgb(0x1d4ed8)
+                                } else {
+                                    rgb(0x334155)
+                                })
+                                .child(meta.name.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_signature(id_sel.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("sig-del", idx))
+                                .cursor_pointer()
+                                .px_1()
+                                .rounded_sm()
+                                .text_color(rgb(0x94a3b8))
+                                .child("×")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.delete_signature_by_id(id_del.clone(), cx);
+                                })),
+                        )
                 }))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        let rename_row = if self.renaming_sig {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().flex_1().child(Input::new(&self.rename_input)))
+                .child(
+                    Button::new("btn-rename-ok")
+                        .primary()
+                        .label("保存")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_rename_signature(cx);
+                        })),
+                )
                 .into_any_element()
         } else {
             div().into_any_element()
@@ -1150,28 +1293,53 @@ impl SignDropApp {
                     .flex_col()
                     .gap_3()
                     .child(
-                        div().flex().items_center().justify_between().child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0x0f172a))
-                                .child("签名库与样式"),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x0f172a))
+                                    .child("签名库与样式"),
+                            )
+                            .when(self.active_sig_id.is_some() && !self.renaming_sig, |d| {
+                                d.child(
+                                    div()
+                                        .id("btn-start-rename")
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(0x2563eb))
+                                        .child("重命名")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.begin_rename_signature(window, cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
+                            .relative()
                             .h(px(76.0))
                             .w_full()
                             .rounded_md()
-                            .bg(rgb(0xffffff))
                             .border_1()
                             .border_color(rgb(0xe2e8f0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .p_2()
-                            .child(sig_preview),
+                            .overflow_hidden()
+                            .child(checkerboard_backdrop())
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .p_2()
+                                    .child(sig_preview),
+                            ),
                     )
+                    .child(rename_row)
                     .child(sig_list_row)
                     .child(
                         div()
@@ -1179,16 +1347,16 @@ impl SignDropApp {
                             .gap_2()
                             .child(
                                 Button::new("btn-extract-sig")
-                                    .label("拍照自动抠签名")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.import_signature_photo(true, cx);
+                                    .label("拍照抠图向导")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_extraction_wizard(window, cx);
                                     })),
                             )
                             .child(
                                 Button::new("btn-import-png")
                                     .label("导入透明 PNG")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.import_signature_photo(false, cx);
+                                        this.import_transparent_png(cx);
                                     })),
                             ),
                     )
@@ -1424,6 +1592,7 @@ impl Render for SignDropApp {
                     .child(self.render_sidebar(cx)),
             )
             .children(toast_el)
+            .children(self.wizard.clone())
     }
 }
 
