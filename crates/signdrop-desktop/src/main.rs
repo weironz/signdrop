@@ -5,7 +5,7 @@ mod image_util;
 mod stage;
 
 use app::{SignDropApp, bind_shortcuts};
-use gpui_kit::{component::Root, *};
+use gpui_kit::*;
 
 fn main() {
     gpui_kit::application()
@@ -26,9 +26,9 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, |window, cx| {
-                let view = cx.new(|cx| SignDropApp::new(window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|cx| SignDropApp::new(window, cx))
             })
-            .detach();
+            .detach_and_log_err(cx);
+            cx.activate(true);
         });
 }
